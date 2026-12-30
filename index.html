@@ -947,11 +947,17 @@ function load(){
 function syncProjects(){const used=Object.values(DB.items).filter(i=>!i.deleted&&(i.type==='log'||i.type==='win')&&i.project).map(i=>i.project);
   const list=[...new Set([...(DB.settings.projects||[]),...used])];const base=['Main project','Learning','Meetings','Support','Admin','Team'];
   OPT.project.splice(0,OPT.project.length,...(list.length?[...new Set([...list,'Team'])]:base))}
-let saveFail=false;
+let saveFail=false,pushSyncTimer=null,calendarSyncTimer=null;
+function schedulePushSync(){if(!DB.local.pushSubscription||!DB.local.pushApiUrl||!DB.local.pushVapidKey||!DB.local.pushApiToken)return;clearTimeout(pushSyncTimer);pushSyncTimer=setTimeout(()=>syncWebPush().catch(e=>console.warn('Web Push schedule refresh:',e)),2500)}
+function scheduleCalendarFeedSync(){
+  if(!DB.local.calendarSubscriptionToken||!DB.local.pushApiUrl||!DB.local.pushApiToken)return;
+  clearTimeout(calendarSyncTimer);
+  calendarSyncTimer=setTimeout(()=>syncCalendarFeed().catch(e=>{console.warn('Calendar feed sync:',e);DB.local.calendarSyncError=e.message||'Sync failed'}),3000);
+}
 function persist(changed=true){
   if(changed){DB.local.changed=true;DB.local.changedAt=Date.now()}
   IDX=null;OFFC=null;
-  try{localStorage.setItem(KEY,JSON.stringify(DB));saveFail=false}catch(e){if(!saveFail)toast('This preview can\u2019t keep data — open the app file itself to save.');saveFail=true}
+  try{localStorage.setItem(KEY,JSON.stringify(DB));saveFail=false;schedulePushSync();scheduleCalendarFeedSync()}catch(e){if(!saveFail)toast('This preview can\u2019t keep data — open the app file itself to save.');saveFail=true}
 }
 const get=id=>{const i=DB.items[id];return i&&!i.deleted?i:null};
 const all=t=>Object.values(DB.items).filter(i=>!i.deleted&&(!t||i.type===t));
@@ -1497,8 +1503,9 @@ function workSummary(){
 
 /* ================= PEOPLE ================= */
 function pPeople(){
-  const f=S.sub.peopleF;const ps=all('person').filter(p=>f==='all'||p.circle===f||(f==='reconnect'&&p.every&&p.lastContact&&daysBetween(p.lastContact,TODAY())>p.every)).sort((a,b)=>a.title.localeCompare(b.title));
-  return header('People',workMode()?'Your work contacts — managers, colleagues, clients and mentors.':'Who you spend time with, and what that time is turning you into.',`${seg('peopleF',[['all','All'],['expand','Expand'],['limit','Limit'],['dis','Step away'],['reconnect','Reconnect']],f)}<button class="btn" data-act="catchup">${icon('plus')}Log catch-up</button>${newBtn('person','Person')}`)+
+  const f=S.sub.peopleF,rf=S.sub.peopleRelF||'all';
+  const ps=all('person').filter(p=>(f==='all'||p.circle===f||(f==='reconnect'&&p.every&&p.lastContact&&daysBetween(p.lastContact,TODAY())>p.every))&&(rf==='all'||(rf==='unspecified'?!p.relation:p.relation===rf))).sort((a,b)=>a.title.localeCompare(b.title));
+  return header('People',workMode()?'Your work contacts — managers, colleagues, clients and mentors.':'Who you spend time with, and what that time is turning you into.',`${seg('peopleF',[['all','All'],['expand','Expand'],['limit','Limit'],['dis','Step away'],['reconnect','Reconnect']],f)}<label class="fld" style="min-width:155px;margin:0"><span class="sr-only">Filter by relationship</span><select data-change="peopleRelF" aria-label="Filter by relationship"><option value="all" ${rf==='all'?'selected':''}>All relationships</option>${OPT.relation.map(r=>`<option value="${esc(r)}" ${rf===r?'selected':''}>${esc(r)}</option>`).join('')}<option value="unspecified" ${rf==='unspecified'?'selected':''}>Unspecified</option></select></label><button class="btn" data-act="catchup">${icon('plus')}Log catch-up</button>${newBtn('person','Person')}`)+
    intro('var(--people)','people','<b>Jim Rohn\u2019s association review:</b> ask what each person has you reading, saying, thinking and becoming, then decide where they fit: <b>expand</b> (more time), <b>limit</b> (less time) or <b>step away</b>. Every note, log, win and task that mentions someone shows up on their timeline.')+
    `<div class="grid gauto">${ps.map(personCard).join('')||'<div class="empty">Nobody here.</div>'}</div>`;
 }
@@ -1679,13 +1686,20 @@ const IPHONE_GUIDE=`<div class="card" id="iphone"><h3>${icon('phone')}Install on
  <div class="step-h"><b>Tips</b></div><ul class="small ink2" style="padding-left:18px;margin:4px 0 0"><li>Photos: tap 📎 on any item → Photo Library, Take Photo or Choose File (iCloud Drive).</li><li>iPad with keyboard: ⌘K searches, ⌘V pastes a screenshot into the open item.</li><li>New version of the app? Upload the new files to the same repository — your data stays.</li></ul></div>`;
 function remindersCard(){const rs=reminders(),l=DB.local;
   return `<div class="card" id="reminders"><h3>${icon('reviews')}Reminders &amp; calendar</h3>
-   <p class="small ink2" style="margin-top:0">A free web app can\u2019t push notifications when it\u2019s closed — so your reminders go into <b>Apple Calendar</b>, which alerts you on iPhone, iPad and Watch even offline.</p>
+   <p class="small ink2" style="margin-top:0">Apple Calendar provides reliable native alerts. Web Push can also alert this device while HBT Systems is closed once you configure the push service below.</p>
    ${rs.map((r,i)=>`<div class="li" style="padding:6px 0"><input type="checkbox" ${r.on?'checked':''} data-change="remOn" data-i="${i}"><div class="t small">${esc(r.label)}<small>${{daily:'Every day',weekdays:'Weekdays',monthly:'Last day of the month'}[r.rule]||('Every '+['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][+r.rule.split(':')[1]])}</small></div>${withNow(`<input type="time" value="${r.time}" data-change="remTime" data-i="${i}" style="width:110px;min-height:34px;padding:4px 8px">`)}</div>`).join('')}
-   <div class="small muted mt">Also included: habit reminder times (set in each habit), recurring meetings (set a time block to repeat weekly), time blocks for the next 2 weeks, task due dates and birthdays.</div>
-   <div class="row wrap mt"><button class="btn acc" data-act="icsAll">${icon('download')}Add reminders to Calendar</button><button class="btn" data-act="icsImport">${icon('upload')}Import a calendar file</button></div>
+   <div class="small muted mt">Subscribe once to a private HBT Systems calendar feed. HBT republishes changes automatically; Apple Calendar refreshes the subscribed calendar periodically. Feed contains event titles and dates/times only — no notes or descriptions.</div>
+   <div class="row wrap mt"><button class="btn acc" data-act="calendarEnable">${icon('calendar')}${l.calendarSubscriptionToken?'Update calendar feed':'Enable calendar subscription'}</button>${l.calendarSubscriptionToken?`<button class="btn" data-act="calendarCopy">${icon('copy')}Copy subscription URL</button><button class="btn" data-act="calendarRefresh">${icon('refresh-cw')}Sync now</button><button class="btn danger" data-act="calendarDisable">Revoke feed</button>`:''}<button class="btn" data-act="icsAll">${icon('download')}One-time .ics export</button><button class="btn" data-act="icsImport">${icon('upload')}Import a calendar file</button></div>
+   ${l.calendarSubscriptionToken?`<label class="fld mt"><span>Private calendar subscription URL</span><input readonly value="${esc(calendarFeedUrl())}" onclick="this.select()"></label><p class="small muted">Last published: ${l.calendarLastSync?new Date(l.calendarLastSync).toLocaleString(): 'Pending'}${l.calendarSyncError?' · Error: '+esc(l.calendarSyncError):''}</p><ol class="small ink2" style="padding-left:18px;margin-bottom:0"><li>Copy the URL above.</li><li>On iPhone/iPad: Settings → Apps → Calendar → Calendar Accounts → Add Account → Other → Add Subscribed Calendar. Paste the URL.</li><li>On Mac: Calendar → File → New Calendar Subscription. Paste the URL.</li><li>Choose iCloud as the account/location if offered, so the subscription appears across your Apple devices.</li></ol><p class="tiny muted">Treat this URL like a password. Anyone who has it can view your calendar. Revoke it here if it is exposed.</p>`:''}
    <input type="file" id="icsFile" accept=".ics,text/calendar" hidden>
-   <ol class="small ink2 mt" style="padding-left:18px;margin-bottom:0"><li>In the Calendar app, create a calendar called <b>Second Brain</b> (once).</li><li>Tap <b>Add reminders to Calendar</b>, open the downloaded file → <b>Add All</b> → choose <b>Second Brain</b>.</li><li>Changed something? Delete the Second Brain calendar and add the file again.</li><li>Meeting invites (.ics from email) can be imported into the Planner the same way.</li></ol>
-   <label class="tog small mt"><input type="checkbox" data-change="notifyOpen" ${l.notify?'checked':''}>Also notify me while the app is open (best on Mac / Windows)</label></div>`}
+   <label class="tog small mt"><input type="checkbox" data-change="notifyOpen" ${l.notify?'checked':''}>Also notify me while the app is open</label>
+   <div class="divider mt"></div><h4 style="margin:10px 0 5px">Web Push (optional setup)</h4>
+   <p class="small muted" style="margin:0 0 8px">Uses Cloudflare Workers + D1. Your planner stays on-device. Cloudflare receives only notification titles, scheduled times, opaque item IDs and this device’s push subscription — never notes, descriptions, habit cues or your planner database.</p>
+   <label class="fld"><span>Cloudflare Worker URL</span><input id="pushApiUrl" type="url" placeholder="https://hbt-systems-push.YOUR-SUBDOMAIN.workers.dev" value="${esc(l.pushApiUrl||'')}"></label>
+   <label class="fld"><span>VAPID public key</span><input id="pushVapidKey" autocomplete="off" placeholder="Paste the VAPID public key generated for Cloudflare" value="${esc(l.pushVapidKey||'')}"></label>
+   <label class="fld"><span>Cloudflare API token</span><input id="pushApiToken" type="password" autocomplete="off" placeholder="API_TOKEN configured in Cloudflare Worker secrets" value="${esc(l.pushApiToken||'')}"></label>
+   <div class="row wrap mt"><button class="btn" data-act="pushEnable">${icon('bell')}Enable Web Push</button><button class="btn" data-act="pushSync">Sync notification schedule</button></div>
+   <p class="small muted mt" id="pushStatus">${l.pushSubscription?'This device is subscribed. Open HBT Systems periodically to refresh future notifications.':'Not subscribed on this device.'}</p></div>`}
 const PAGES={vault:pVault,money:pMoney,playbook:pPlaybook,today:pToday,habits:pHabits,goals:pGoals,tasks:pPlanner,work:pWork,people:pPeople,mind:pMind,health:pHealth,brain:pBrain,reviews:pReviews,settings:pSettings};
 
 /* ================= day records, planner, rituals ================= */
@@ -2154,12 +2168,73 @@ const DEFAULT_REMINDERS=[
 const reminders=()=>{const r=DB.settings.reminders;return Array.isArray(r)&&r.length?r:DEFAULT_REMINDERS.map(x=>({...x}))};
 function nextDateFor(rule){let d=TODAY();for(let i=0;i<40;i++){const w=dow(d);if(rule==='daily'||(rule==='weekdays'&&w>0&&w<6)||(rule.startsWith('weekly:')&&w===+rule.split(':')[1])||(rule==='monthly'&&addDays(d,1).slice(8)==='01'))return d;d=addDays(d,1)}return TODAY()}
 function ruleRR(rule){if(rule==='daily')return 'FREQ=DAILY';if(rule==='weekdays')return 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR';if(rule.startsWith('weekly:'))return 'FREQ=WEEKLY;BYDAY='+RRDAY[+rule.split(':')[1]];if(rule==='monthly')return 'FREQ=MONTHLY;BYMONTHDAY=-1';return ''}
+function pushDateTime(d,t){return new Date(d+'T'+(t||'09:00')+':00').getTime()}
+function pushRuleMatches(rule,d){const w=dow(d);return rule==='daily'||(rule==='weekdays'&&w>0&&w<6)||(rule.startsWith('weekly:')&&w===+rule.split(':')[1])||(rule==='monthly'&&addDays(d,1).slice(8)==='01')}
+function buildPushSchedule(days=180){
+ const out=[],seen=new Set(),end=addDays(TODAY(),days);
+ const add=(id,date,time,title)=>{if(!date||date<TODAY()||(date>end&&id.indexOf('task-')!==0))return;const fireAt=pushDateTime(date,time);if(!Number.isFinite(fireAt)||fireAt<Date.now()-60000)return;const key=id+'|'+date+'|'+time;if(seen.has(key))return;seen.add(key);out.push({id:key,fireAt,title:String(title||'HBT Systems').slice(0,120)})};
+ for(let d=TODAY();d<=end;d=addDays(d,1)){
+  reminders().filter(r=>r.on&&pushRuleMatches(r.rule,d)).forEach(r=>add('rem-'+r.id,d,r.time,r.label));
+  habits().filter(h=>h.remind).forEach(h=>add('habit-'+h.id,d,h.remind,'✓ '+h.title));
+  blocksOn(d).forEach(b=>add('block-'+b.id,d,b.start,'⏱ '+b.title));
+ }
+ openTasks().forEach(t=>{const d=t.due||t.plannedOn;if(d)add('task-'+t.id,d,'09:00','☐ '+t.title)});
+ return out.sort((a,b)=>a.fireAt-b.fireAt);
+}
+function pushConfig(){const api=(DB.local.pushApiUrl||'').trim().replace(/\/$/,'');const key=(DB.local.pushVapidKey||'').trim(),token=(DB.local.pushApiToken||'').trim();if(!api||!key||!token)throw new Error('Enter the Cloudflare Worker URL, VAPID public key and API token first.');return {api,key,token}}
+function b64urlBytes(s){const p='='.repeat((4-s.length%4)%4),raw=atob((s+p).replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from(raw,c=>c.charCodeAt(0))}
+function pushDeviceId(){if(!DB.local.pushDeviceId){DB.local.pushDeviceId=uid();persist(false)}return DB.local.pushDeviceId}
+async function enableWebPush(){
+ if(!('serviceWorker'in navigator)||!('PushManager'in window)||!window.isSecureContext)throw new Error('Web Push needs a supported browser, HTTPS, and the installed Home Screen app on iPhone/iPad.');
+ const {api,key,token}=pushConfig();const reg=await navigator.serviceWorker.ready;
+ if(!window.Notification)throw new Error('This browser does not support notifications.');
+ const permission=await Notification.requestPermission();if(permission!=='granted')throw new Error('Notification permission was not granted.');
+ let sub=await reg.pushManager.getSubscription();if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64urlBytes(key)});
+ const res=await fetch(api+'/subscribe',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify({deviceId:pushDeviceId(),subscription:sub.toJSON()})});if(!res.ok)throw new Error('Cloudflare Worker subscription failed ('+res.status+').');
+ DB.local.pushSubscription=true;persist(false);await syncWebPush();return 'Web Push enabled on this device.';
+}
+async function syncWebPush(){
+ const {api,token}=pushConfig(),reg=await navigator.serviceWorker.ready,sub=await reg.pushManager.getSubscription();if(!sub)throw new Error('This device is not subscribed yet. Tap Enable Web Push first.');
+ const events=buildPushSchedule();const res=await fetch(api+'/sync',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify({deviceId:pushDeviceId(),subscription:sub.toJSON(),events})});if(!res.ok)throw new Error('Schedule sync failed ('+res.status+').');const data=await res.json();return `Synced ${data.count??events.length} future notifications.`;
+}
+function calendarConfig(){
+ const api=(DB.local.pushApiUrl||'').trim().replace(/\/$/,''),token=(DB.local.pushApiToken||'').trim();
+ if(!api||!token)throw new Error('Enter the Cloudflare Worker URL and API token in the Web Push settings first.');
+ return {api,token};
+}
+function makeCalendarToken(){const bytes=crypto.getRandomValues(new Uint8Array(32));return btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}
+function calendarFeedUrl(){const api=(DB.local.pushApiUrl||'').trim().replace(/\/$/,'');const t=DB.local.calendarSubscriptionToken;return api&&t?`${api}/calendar/${t}.ics`:''}
+function calendarProjection(){
+ const events=reminderEvents({rules:true,habits:true,blocks:true,tasks:true,birthdays:true});
+ // Keep calendar titles and timing only. Private descriptions, notes and habit cues stay on-device.
+ return events.map(e=>{const x={...e};delete x.desc;return x});
+}
+async function syncCalendarFeed(){
+ const {api,token}=calendarConfig(),calendarToken=DB.local.calendarSubscriptionToken;
+ if(!calendarToken)return 'Calendar subscription is not enabled.';
+ const ics=icsDoc(calendarProjection(),'HBT Systems').replace('PRODID:-//Second Brain//EN','PRODID:-//HBT Systems//EN');
+ const res=await fetch(api+'/calendar/sync',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify({calendarToken,ics})});
+ if(!res.ok)throw new Error('Calendar feed update failed ('+res.status+').');
+ const data=await res.json();DB.local.calendarLastSync=data.updatedAt||Date.now();DB.local.calendarSyncError='';localStorage.setItem(KEY,JSON.stringify(DB));
+ return 'Calendar feed updated. Apple Calendar will fetch it on its refresh schedule.';
+}
+async function enableCalendarFeed(){
+ calendarConfig();if(!DB.local.calendarSubscriptionToken)DB.local.calendarSubscriptionToken=makeCalendarToken();
+ persist(false);return await syncCalendarFeed();
+}
+async function revokeCalendarFeed(){
+ const t=DB.local.calendarSubscriptionToken;if(!t)return;
+ const {api,token}=calendarConfig();const res=await fetch(api+'/calendar/revoke',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},body:JSON.stringify({calendarToken:t})});
+ if(!res.ok)throw new Error('Could not revoke calendar feed ('+res.status+').');
+ DB.local.calendarSubscriptionToken='';DB.local.calendarLastSync=0;DB.local.calendarSyncError='';persist(false);
+}
+
 function reminderEvents(opts){
   const evs=[];
   if(opts.rules)reminders().filter(r=>r.on).forEach(r=>evs.push({uid:r.id,date:nextDateFor(r.rule),start:r.time,dur:15,title:r.label,rrule:ruleRR(r.rule),alarm:0,desc:'From your Second Brain reminders.'}));
   if(opts.habits)habits().filter(h=>h.remind).forEach(h=>evs.push({uid:'hab-'+h.id,date:TODAY(),start:h.remind,dur:10,title:'✓ '+h.title+(h.twoMin?' (2-min: '+h.twoMin+')':''),rrule:'FREQ=DAILY',alarm:0,desc:h.cue||''}));
-  if(opts.blocks){const end=addDays(TODAY(),14);all('block').forEach(b=>{if(b.repeat){evs.push({uid:'blk-'+b.id,date:nextOcc({...b,until:''}),start:b.start,end:b.end,title:b.title,rrule:blockRR(b),exdate:b.except,alarm:10,desc:b.body||''})}else if(b.date>=TODAY()&&b.date<=end)evs.push({uid:'blk-'+b.id,date:b.date,start:b.start,end:b.end,title:b.title,alarm:10,desc:b.body||''})})}
-  if(opts.tasks)openTasks().filter(t=>t.due&&t.due>=addDays(TODAY(),-1)).forEach(t=>evs.push({uid:'task-'+t.id,date:t.due,allDay:true,title:'☐ '+t.title,alarm:null,desc:t.body||''}));
+  if(opts.blocks){const end='9999-12-31';all('block').forEach(b=>{if(b.repeat){evs.push({uid:'blk-'+b.id,date:nextOcc({...b,until:''}),start:b.start,end:b.end,title:b.title,rrule:blockRR(b),exdate:b.except,alarm:10,desc:b.body||''})}else if(b.date>=TODAY()&&b.date<=end)evs.push({uid:'blk-'+b.id,date:b.date,start:b.start,end:b.end,title:b.title,alarm:10,desc:b.body||''})})}
+  if(opts.tasks)openTasks().filter(t=>(t.due||t.plannedOn)&&(t.due||t.plannedOn)>=addDays(TODAY(),-1)).forEach(t=>evs.push({uid:'task-'+t.id,date:t.due||t.plannedOn,start:'09:00',dur:15,title:'☐ '+t.title,alarm:15,desc:t.body||'Task reminder'}));
   if(opts.birthdays)all('person').filter(p=>p.nextContact&&p.nextContact>=TODAY()).forEach(p=>evs.push({uid:'next-'+p.id,date:p.nextContact,allDay:true,title:'🤝 Catch up with '+p.title,alarm:null}));
   if(opts.birthdays)all('person').filter(p=>p.birthday).forEach(p=>{const b=parseD(p.birthday),n=parseD(TODAY());let y=n.getFullYear();if(new Date(y,b.getMonth(),b.getDate())<n)y++;evs.push({uid:'bday-'+p.id,date:ymd(new Date(y,b.getMonth(),b.getDate())),allDay:true,title:'🎂 '+p.title+'\u2019s birthday',rrule:'FREQ=YEARLY',alarm:null})});
   return evs;
@@ -3401,9 +3476,31 @@ function openEditor(type,item,defaults={}){
   if(type==='habit'){if(it.workday===undefined)it.workday=isWorkHabit(it);['askWhat','askWhere','askWho'].forEach(k=>{if(it[k]===undefined)it[k]=asks(it,k)})}
   S.edit=it;
   $('#modal').innerHTML=`<div class="scrim center" data-act="scrimM"><div class="modal ${['note','review','discovery','journal','person','topic'].includes(type)?'wide':''}" role="dialog"><div class="mh"><span class="tdot" style="--tc:${tcolor(type)}"></span><h3>${isNew?'New':'Edit'} ${tlabel(type).toLowerCase()}</h3><span style="flex:1"></span><button class="iconbtn" data-act="closeM">${icon('x')}</button></div>
-   <form class="mb" id="edForm" autocomplete="off">${SCHEMA[type].map(f=>fieldHTML(f,it)).join('')}${['file','day'].includes(type)?'':`<div class="fld"><span style="display:block;font-size:12.5px;font-weight:600;color:var(--ink2);margin-bottom:6px">Attachments</span><div id="edFiles">${attachGrid(it.id,true)}</div></div>`}</form>
+   <form class="mb" id="edForm" autocomplete="off">${type==='person'?`<div class="fld"><span style="display:block;font-size:12.5px;font-weight:600;color:var(--ink2);margin-bottom:8px">Profile picture</span><div class="row" style="align-items:center;gap:12px"><div id="personPhotoPreview">${avatarHTML(it,72)}</div><div class="stack" style="gap:6px"><button type="button" class="btn sm" data-act="personPhoto">${it.photo?'Change picture':'Add picture'}</button>${it.photo?`<button type="button" class="btn sm" data-act="personPhotoRemove">Remove picture</button>`:''}<span class="tiny muted">Choose an image from this device. It stays in this app’s local file storage and is included in backups.</span></div></div></div>`:''}${SCHEMA[type].map(f=>fieldHTML(f,it)).join('')}${['file','day'].includes(type)?'':`<div class="fld"><span style="display:block;font-size:12.5px;font-weight:600;color:var(--ink2);margin-bottom:6px">Attachments</span><div id="edFiles">${attachGrid(it.id,true)}</div></div>`}</form>
    <div class="mf">${isNew?'':`<button class="btn danger" data-act="del" data-id="${it.id}" style="margin-right:auto">${icon('trash')}Delete</button>`}<button class="btn" data-act="closeM">Cancel</button><button class="btn pri" data-act="save">Save</button></div></div></div>`;
   const first=$('#edForm input[type=text],#edForm textarea');if(first&&!('ontouchstart' in window))first.focus();hydrate($('#modal'));
+}
+async function pickPersonPhoto(){
+  if(!S.edit||S.edit.type!=='person')return;
+  let inp=$('#personPhotoInput');
+  if(!inp){inp=document.createElement('input');inp.type='file';inp.id='personPhotoInput';inp.accept='image/*';inp.hidden=true;document.body.appendChild(inp);
+    inp.addEventListener('change',async()=>{const f=inp.files&&inp.files[0];inp.value='';if(!f||!S.edit||S.edit.type!=='person')return;
+      try{
+        let blob=f,mime=f.type||guessMime(f.name),w,h,thumb=null;
+        const r=await processImage(f);blob=r.blob;mime=r.mime;w=r.w;h=r.h;thumb=r.thumb;
+        if(blob.size>30e6){toast('Image is over 30 MB');return}
+        const id='f_'+uid();await IDB.put(id,blob);if(thumb)await IDB.put('t_'+id,thumb);
+        const file={id,type:'file',title:f.name||'Profile picture',mime,size:blob.size,w,h,parent:S.edit.id,links:[S.edit.id],date:TODAY()};
+        put(file);S.edit.photo=id;
+        const box=$('#personPhotoPreview');if(box){box.innerHTML=avatarHTML(S.edit,72);hydrate(box)}
+        const controls=$('#personPhotoPreview')?.parentElement?.querySelector('.stack');
+        if(controls&&!controls.querySelector('[data-act="personPhotoRemove"]'))controls.insertAdjacentHTML('beforeend','<button type="button" class="btn sm" data-act="personPhotoRemove">Remove picture</button>');
+        const change=controls?.querySelector('[data-act="personPhoto"]');if(change)change.textContent='Change picture';
+        toast('Profile picture added — save the person to finish');
+      }catch(err){toast('Could not add that picture')}
+    });
+  }
+  inp.click();
 }
 function saveEditor(){
   const it=S.edit,form=$('#edForm');if(!it||!form)return;
@@ -3444,9 +3541,19 @@ function openCapture(){setTimeout(()=>$('#qcap textarea')?.focus(),40);
   $('#modal').innerHTML=`<div class="scrim center" data-act="scrimM"><div class="modal wide"><div class="mh"><h3>Capture</h3><span style="flex:1"></span><button class="iconbtn" data-act="closeM">${icon('x')}</button></div>
   <div class="mb">${openCaptureQuick()}<div class="small muted" style="margin:14px 0 8px;font-weight:600">Or create a specific item</div><div class="typegrid"><button style="--tc:var(--t-file)" data-act="capturePhoto">${icon('clip')}Photo / file</button>${workMode()?'':`<button style="--tc:var(--t-person)" data-act="newCatchup">${icon('people')}Catch-up</button>`}${types.map(t=>`<button style="--tc:${tcolor(t)}" data-act="new" data-type="${t}">${icon(TYPES[t][1])}${tlabel(t)}</button>`).join('')}</div></div></div></div>`;
 }
-function openSearch(){
+function openSearch(initialQuery=''){
   $('#modal').innerHTML=`<div class="scrim center" data-act="scrimM"><div class="search-box"><input id="sq" type="search" placeholder="Search everything — notes, people, goals, logs…" autocomplete="off"><div class="card mt" id="sres" style="max-height:60vh;overflow:auto;padding:6px"><div class="small muted" style="padding:10px">Type to search across your whole second brain.</div></div></div></div>`;
+  const input=$('#sq');if(input&&initialQuery){input.value=initialQuery;input.dispatchEvent(new Event('input',{bubbles:true}))}
   setTimeout(()=>$('#sq')?.focus(),30);
+}
+// Private, local-only entry point used by the iOS Shortcuts widget. The query is
+// consumed after the app has unlocked and is immediately removed from the URL.
+function consumeHbtSearchLink(){
+  const url=new URL(location.href),query=url.searchParams.get('hbtSearch');
+  if(query===null)return;
+  url.searchParams.delete('hbtSearch');
+  history.replaceState(null,'',url.pathname+url.search+url.hash);
+  openSearch(query.slice(0,300));
 }
 function openMore(){
   const pages=PAGES_META.filter(p=>!['today','habits','work','tasks'].includes(p[0]));
@@ -3554,7 +3661,12 @@ function paintGraph(){
 }
 
 /* ================= actions ================= */
+const PUSH_ACT={
+ pushEnable:async()=>{try{const f=$('#pushApiUrl'),k=$('#pushVapidKey');DB.local.pushApiUrl=(f?.value||'').trim();DB.local.pushVapidKey=(k?.value||'').trim();DB.local.pushApiToken=($('#pushApiToken')?.value||'').trim();persist(false);const msg=await enableWebPush();toast(msg);render()}catch(e){toast(e.message||'Could not enable Web Push')}},
+ pushSync:async()=>{try{const f=$('#pushApiUrl'),k=$('#pushVapidKey');if(f)DB.local.pushApiUrl=f.value.trim();if(k)DB.local.pushVapidKey=k.value.trim();const tok=$('#pushApiToken');if(tok)DB.local.pushApiToken=tok.value.trim();persist(false);toast(await syncWebPush())}catch(e){toast(e.message||'Could not sync notifications')}},
+};
 const ACT={
+ ...PUSH_ACT,
  ...TRACK_ACT,
  ...COMPOSE_ACT,
  ...ICS_ACT,
@@ -3611,6 +3723,8 @@ const ACT={
  saveSummary:()=>{const k=S.sub.period,p=period(k,S.sub.panchor||TODAY());const kind={week:'weekly',month:'monthly',quarter:'quarterly',year:'quarterly'}[k];put({id:uid(),type:'review',kind,date:p.end>TODAY()?TODAY():p.end,body:summaryText(p,workSummaryData(p)),links:workSummaryData(p).wins.map(w=>w.id)});render();toast('Saved to Reviews')},
  copyBrag:()=>{const ws=all('win').sort((a,b)=>a.date<b.date?1:-1);copy(`# Brag doc — ${DB.settings.name||''}\n\n`+OPT.wincat.map(c=>{const a=ws.filter(w=>w.category===c);return a.length?`## ${c}\n`+a.map(w=>`- ${fmtDate(w.date,{month:'short',year:'numeric'})}: ${w.title}${w.impact?' — '+w.impact:''}`).join('\n'):''}).filter(Boolean).join('\n\n')+(all('feedback').some(f=>f.kind==='Praise')?'\n\n## Feedback received\n'+all('feedback').filter(f=>f.kind==='Praise').map(f=>{const p=relOf(f.id,'person')[0];return `- “${f.body}”${p?' — '+p.title:''} (${fmtDate(f.date,{month:'short',year:'numeric'})})`}).join('\n'):''))},
  attach:a=>pickFiles(a.dataset.id),
+ personPhoto:()=>pickPersonPhoto(),
+ personPhotoRemove:()=>{if(!S.edit||S.edit.type!=='person')return;S.edit.photo=null;const box=$('#personPhotoPreview');if(box){box.innerHTML=avatarHTML(S.edit,72);hydrate(box)}const controls=box?.parentElement?.querySelector('.stack');controls?.querySelector('[data-act="personPhotoRemove"]')?.remove();const change=controls?.querySelector('[data-act="personPhoto"]');if(change)change.textContent='Add picture';toast('Picture will be removed when you save the person')},
  fmt:a=>{const w=a.closest('.mdwrap'),ta=w&&w.querySelector('textarea');if(!ta)return;const f=a.dataset.f;
    if(f==='preview'){const pv=w.querySelector('.mdprev'),on=pv.hidden;pv.hidden=!on;ta.hidden=on;a.textContent=on?'Edit':'Preview';if(on){pv.innerHTML=rich(ta.value)||'<span class="muted small">Nothing yet</span>';hydrate(pv)}return}
    if(f==='attach'){pickInline(ta);return}mdApply(ta,f)},
@@ -3661,6 +3775,10 @@ const ACT={
    const dk=$('#updText').dataset.draft;if(DB.local.drafts)delete DB.local.drafts[dk];persist(false);render();toast('Saved to Sent updates')},
  copyItem:a=>copy(get(a.dataset.id).body||''),
  mailItem:a=>{const it=get(a.dataset.id),m=managerOf();location.href=`mailto:${encodeURIComponent(m&&m.email||'')}?subject=${encodeURIComponent(it.title)}&body=${encodeURIComponent(it.body||'')}`},
+ calendarEnable:async()=>{try{const u=$('#pushApiUrl'),t=$('#pushApiToken');if(u)DB.local.pushApiUrl=u.value.trim();if(t)DB.local.pushApiToken=t.value.trim();persist(false);clearTimeout(calendarSyncTimer);toast(await enableCalendarFeed());clearTimeout(calendarSyncTimer);render()}catch(e){toast(e.message||'Could not enable calendar subscription')}},
+ calendarRefresh:async()=>{try{toast(await syncCalendarFeed());render()}catch(e){toast(e.message||'Could not refresh calendar feed')}},
+ calendarCopy:()=>{const u=calendarFeedUrl();if(u)copy(u)},
+ calendarDisable:async()=>{if(!confirm('Revoke the private calendar feed? You will also need to remove the subscribed calendar from Apple Calendar.'))return;try{await revokeCalendarFeed();render();toast('Calendar feed revoked. Remove the old subscription from Apple Calendar.')}catch(e){toast(e.message||'Could not revoke calendar feed')}},
  icsAll:()=>downloadICS('SecondBrain-reminders.ics',reminderEvents({rules:true,habits:true,blocks:true,tasks:true,birthdays:true})),
  icsDay:a=>{const d=a.dataset.d;downloadICS(`SecondBrain-${d}.ics`,blocksOn(d).map(b=>({uid:'blk-'+b.id+'-'+d,date:d,start:b.start,end:b.end,title:b.title,alarm:10,desc:b.body||''})),'Second Brain · '+fmtDate(d))},
  icsWeek:a=>{const s0=a.dataset.d,days=range(s0,+a.dataset.n||7);downloadICS(`SecondBrain-week-${s0}.ics`,days.flatMap(d=>blocksOn(d).map(b=>({uid:'blk-'+b.id+'-'+d,date:d,start:b.start,end:b.end,title:b.title,alarm:10,desc:b.body||''}))),'Second Brain')},
@@ -3751,6 +3869,7 @@ document.addEventListener('submit',async e=>{
 document.addEventListener('change',e=>{
   const el=e.target;
   if(el.dataset.change&&(trackChange(el)||composeChange(el)))return;
+  if(el.dataset.change==='peopleRelF'){S.sub.peopleRelF=el.value;render();return}
   if(el.dataset.change==='hSet'){const h=get(el.dataset.h);setHv(h.id,el.dataset.d,h.kind==='time'?el.value:(el.value===''?null:+el.value));render()}
   if(el.id==='importFile'&&el.files[0]){importAny(el.files[0]);el.value=''}
   if(el.id==='workFile'&&el.files[0]){importAny(el.files[0],{workOnly:true});el.value=''}
@@ -3808,8 +3927,9 @@ function boot(){
 }
 function startApp(){
   shell();render();
+  consumeHbtSearchLink();
   if(!DB.local.realFiles)makeRealFiles().then(()=>render()).catch(e=>console.warn(e));
-  startNotifier();startFocusTimer();
+  startNotifier();startFocusTimer();if(DB.local.calendarSubscriptionToken&&DB.local.pushApiUrl&&DB.local.pushApiToken)setTimeout(()=>syncCalendarFeed().catch(e=>console.warn('Calendar feed sync:',e)),2200);window.addEventListener('online',()=>{if(DB.local.calendarSubscriptionToken)scheduleCalendarFeedSync()});if(DB.local.pushSubscription&&DB.local.pushApiUrl&&DB.local.pushVapidKey&&DB.local.pushApiToken)setTimeout(()=>syncWebPush().catch(e=>console.warn('Web Push schedule sync:',e)),1800);
   if(!DB.local.onboarded)onboarding();
   try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
   if(location.protocol.startsWith('http')&&'serviceWorker' in navigator){navigator.serviceWorker.register('sw.js').catch(()=>{})}
