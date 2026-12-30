@@ -3542,9 +3542,21 @@ function openCapture(){setTimeout(()=>$('#qcap textarea')?.focus(),40);
   <div class="mb">${openCaptureQuick()}<div class="small muted" style="margin:14px 0 8px;font-weight:600">Or create a specific item</div><div class="typegrid"><button style="--tc:var(--t-file)" data-act="capturePhoto">${icon('clip')}Photo / file</button>${workMode()?'':`<button style="--tc:var(--t-person)" data-act="newCatchup">${icon('people')}Catch-up</button>`}${types.map(t=>`<button style="--tc:${tcolor(t)}" data-act="new" data-type="${t}">${icon(TYPES[t][1])}${tlabel(t)}</button>`).join('')}</div></div></div></div>`;
 }
 function openSearch(initialQuery=''){
-  $('#modal').innerHTML=`<div class="scrim center" data-act="scrimM"><div class="search-box"><input id="sq" type="search" placeholder="Search everything — notes, people, goals, logs…" autocomplete="off"><div class="card mt" id="sres" style="max-height:60vh;overflow:auto;padding:6px"><div class="small muted" style="padding:10px">Type to search across your whole second brain.</div></div></div></div>`;
+  $('#modal').innerHTML=`<div class="scrim center" data-act="scrimM"><div class="search-box"><div style="display:flex;gap:8px;align-items:center"><input id="sq" type="search" placeholder="Search everything — notes, people, goals, logs…" autocomplete="off" style="flex:1;min-width:0"><button type="button" class="btn sm" data-act="pasteHbtSearch" title="Paste search term copied by HBT Search shortcut">${icon('clipboard')} Paste</button></div><div class="card mt" id="sres" style="max-height:60vh;overflow:auto;padding:6px"><div class="small muted" style="padding:10px">Type to search across your whole second brain, or paste a term from your HBT Search shortcut.</div></div></div></div>`;
   const input=$('#sq');if(input&&initialQuery){input.value=initialQuery;input.dispatchEvent(new Event('input',{bubbles:true}))}
   setTimeout(()=>$('#sq')?.focus(),30);
+}
+async function pasteHbtSearch(){
+  const input=$('#sq');if(!input)return;
+  if(!navigator.clipboard||typeof navigator.clipboard.readText!=='function'){toast('Clipboard access is unavailable. Paste into the search field manually.');input.focus();return}
+  try{
+    const value=(await navigator.clipboard.readText()).trim();
+    if(!value){toast('Clipboard is empty. Run HBT Search again.');input.focus();return}
+    input.value=value.slice(0,300);
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    input.focus();
+    toast('Search term pasted');
+  }catch(err){toast('Tap the search field and choose Paste, or allow clipboard access.');input.focus()}
 }
 // Private, local-only entry point used by the iOS Shortcuts widget. The query is
 // consumed after the app has unlocked and is immediately removed from the URL.
@@ -3666,6 +3678,7 @@ const PUSH_ACT={
  pushSync:async()=>{try{const f=$('#pushApiUrl'),k=$('#pushVapidKey');if(f)DB.local.pushApiUrl=f.value.trim();if(k)DB.local.pushVapidKey=k.value.trim();const tok=$('#pushApiToken');if(tok)DB.local.pushApiToken=tok.value.trim();persist(false);toast(await syncWebPush())}catch(e){toast(e.message||'Could not sync notifications')}},
 };
 const ACT={
+ pasteHbtSearch:()=>pasteHbtSearch(),
  ...PUSH_ACT,
  ...TRACK_ACT,
  ...COMPOSE_ACT,
